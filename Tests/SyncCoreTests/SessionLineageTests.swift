@@ -41,7 +41,10 @@ extension CoreTests {
             XCTAssertEqual(link["sideSession"] as? Bool, true)
             for key in ["wakeParent", "sharedCheckout", "sharedFolder", "approvedPermissions"] { XCTAssertNil(link[key]) }
             XCTAssertEqual(grandchild["forkedFromSessionId"] as? String, "local_" + b)
-            XCTAssertEqual(child["permissionMode"] as? String, "default")
+            for branch in [fork, child, grandchild] {
+                XCTAssertEqual(branch["permissionMode"] as? String, "bypassPermissions")
+                XCTAssertNil(branch["bypassChosenInApp"], "Legacy Bypass mode does not imply an explicit in-app choice")
+            }
             XCTAssertNil(child["remoteMcpServersConfig"])
         }
         XCTAssertEqual(try files.map { try Data(contentsOf: $0) }, before)

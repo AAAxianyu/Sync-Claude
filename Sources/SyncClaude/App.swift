@@ -479,7 +479,7 @@ struct MainView: View {
             }
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "checkmark.shield").foregroundStyle(accent)
-                Text("切换时自动同步会话与本机定时任务，保留任务启用状态。新账户使用默认权限；有 Code 进程时先确认任务已完成，再正常重开 Claude。").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("切换时子任务卡片沿用原权限模式（含 Bypass），定时任务保留启用状态，工具审批由各账号分别保存。有 Code 进程时，请先确认任务已完成，再重开 Claude。").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }.padding(22).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14)).overlay(RoundedRectangle(cornerRadius: 14).stroke(.quaternary, lineWidth: 1))
     }

@@ -37,6 +37,18 @@ struct TranscriptIndex {
         }
     }
 }
+private struct ResolvedSession {
+    let id: String
+    let original: [String: Any]
+    let relation: [String: Any]
+    let shared: [String: Any]
+    let continuation: SessionContinuation
+    let eligible: [Record]
+    let cli: String
+    let chain: [String]
+    let completeContinuation: Bool
+}
+
 struct Owner: Hashable {
     let profile: String
     let account: String
@@ -137,7 +149,7 @@ final class History {
                     throw SyncError("发现不支持的 Code 记录格式，未修改原记录：\(file.lastPathComponent)")
                 }
                 // SSH/cloud records require their original remote context. Never relabel them as local.
-                if value["sshHost"] != nil || value["remoteSessionId"] != nil || value["environmentId"] != nil { continue }
+                if !Self.isLocal(value) { continue }
                 records.append(Record(owner: owner, file: file, value: value))
             }
         }
@@ -222,7 +234,12 @@ final class History {
     func info(_ d: [String: Any], _ ts: TranscriptIndex) throws -> SessionInfo {
         SessionInfo(id: d["sessionId"] as? String ?? "", title: d["title"] as? String ?? "未命名会话", project: d["originCwd"] as? String ?? d["cwd"] as? String ?? "", lastActivity: (d["lastActivityAt"] as? NSNumber)?.doubleValue ?? 0, transcriptAvailable: try ts[d["cliSessionId"] as? String ?? ""] != nil, archived: d["isArchived"] as? Bool ?? false, initializing: isInitializingCodeRecord(d), scheduledTaskID: d["scheduledTaskId"] as? String)
     }
-    // Reconcile shared state independently from account-local settings and permissions.
+    static func isLocal(_ value: [String: Any]) -> Bool {
+        ["sshHost", "remoteSessionId", "environmentId", "sshConfig", "wslConfig", "remoteTarget"].allSatisfy {
+            value[$0] == nil || value[$0] is NSNull
+        }
+    }
+    static let importKeys: Set<String> = ["sessionId", "cliSessionId", "cwd", "originCwd", "title", "titleSource", "createdAt", "lastActivityAt", "model", "effort", "isArchived", "completedTurns", "priorCliSessionIds", "scheduledTaskId"]
     func merge(from sources: [Owner] = [], into targets: [Owner], transaction: Transaction) throws -> Int {
         let deleted = try deletedSessions()
         let index = try readJSON(vault.appendingPathComponent("index.json"), optional: true)
@@ -240,13 +257,14 @@ final class History {
         for record in current where deleted[record.id.lowercased()] == nil {
             graphs[record.owner, default: [:]][record.id.lowercased()] = record.value
         }
-        let allowed: Set<String> = ["sessionId", "cliSessionId", "cwd", "originCwd", "title", "titleSource", "createdAt", "lastActivityAt", "model", "effort", "isArchived", "completedTurns", "priorCliSessionIds", "scheduledTaskId"]
+        var sessions: [ResolvedSession] = []
+        var btwParents = Set<String>()
         for (id, entry) in index.sorted(by: { $0.key < $1.key }) {
             guard validSession(id), let e = entry as? [String: Any], let hash = e["hash"] as? String, hash.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { throw SyncError("历史索引损坏") }
             if deleted[id.lowercased()] != nil { continue }
             let bytes = try Data(contentsOf: vault.appendingPathComponent("records/\(id)/\(hash).json"))
             guard sha(bytes) == hash, var original = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-                  original["sessionId"] as? String == id,
+                  original["sessionId"] as? String == id, Self.isLocal(original),
                   let archivedCLI = original["cliSessionId"] as? String, uuid(archivedCLI) else { continue }
             let copies = byID[id] ?? []
             let continuation = try SessionContinuation([original] + copies.map(\.value))
@@ -288,6 +306,32 @@ final class History {
             let taskIDs = Set((linked[id] ?? []).filter { $0.value["cliSessionId"] as? String == cli }.compactMap { $0.value["scheduledTaskId"] as? String })
             guard taskIDs.count <= 1 else { throw SyncError("会话 \(id) 的定时任务关联冲突，请先检查各账号记录。") }
             if let task = taskIDs.first { original["scheduledTaskId"] = task }
+            if let resolved = shared["lineage"] as? [String: Any], let parent = SessionLineage.btwPermissionParent(of: resolved) {
+                btwParents.insert(parent)
+            }
+            sessions.append(ResolvedSession(id: id, original: original, relation: relation, shared: shared,
+                                            continuation: continuation, eligible: eligible, cli: cli, chain: chain,
+                                            completeContinuation: completeContinuation))
+        }
+
+        // Desktop caps an attached BTW side chat against its direct native parent on
+        // reload. Resolve every relationship before deciding which parent settings travel.
+        for session in sessions {
+            let id = session.id, original = session.original, shared = session.shared
+            let cli = session.cli, chain = session.chain
+            let child = SessionLineage.parent(of: shared["lineage"] as! [String: Any]) != nil
+            let permission: [String: Any]?
+            if child || btwParents.contains(id.lowercased()) {
+                guard session.eligible.allSatisfy({ $0.value["cwd"] as? String == original["cwd"] as? String }) else {
+                    throw SyncError("子任务卡片的项目路径在工作区之间不一致，已停止同步权限。")
+                }
+                permission = try ledger.resolvePermission(id: id, copies: session.eligible, sources: sourceKeys) {
+                    try self.archivedCardPermission(id: id, cli: cli, original: original, child: child)
+                }
+            } else {
+                ledger.forgetPermission(id: id)
+                permission = nil
+            }
             for owner in targets {
                 let target = owner.directory.appendingPathComponent(id + ".json")
                 let tombstone = owner.directory.appendingPathComponent("deleted_" + id.dropFirst(6))
@@ -296,13 +340,12 @@ final class History {
                     var existing = try readJSON(target)
                     guard existing["sessionId"] as? String == id,
                           let existingCLI = existing["cliSessionId"] as? String,
-                          existing["sshHost"] == nil, existing["remoteSessionId"] == nil,
-                          existing["environmentId"] == nil else { continue }
-                    guard try continuation.includes(cli, existingCLI) else { continue }
+                          Self.isLocal(existing) else { continue }
+                    guard try session.continuation.includes(cli, existingCLI) else { continue }
                     let before = try jsonData(existing)
                     let oldRelation = try SessionStateLedger.relationship(existing, session: id)
                     if existingCLI != cli {
-                        guard completeContinuation, existing["cwd"] as? String == original["cwd"] as? String else {
+                        guard session.completeContinuation, existing["cwd"] as? String == original["cwd"] as? String else {
                             throw SyncError("会话接续正文不完整或项目路径已变化，未更新正文指向。")
                         }
                         existing["cliSessionId"] = cli
@@ -311,7 +354,7 @@ final class History {
                         if let turns = original["completedTurns"] { existing["completedTurns"] = turns }
                         transaction.continuationRepairs += 1
                     } else if !chain.isEmpty, existing["priorCliSessionIds"] as? [String] != chain {
-                        guard completeContinuation else { throw SyncError("会话接续正文不完整或项目路径已变化，未更新历史链。") }
+                        guard session.completeContinuation else { throw SyncError("会话接续正文不完整或项目路径已变化，未更新历史链。") }
                         existing["priorCliSessionIds"] = chain
                     }
                     if existing["scheduledTaskId"] == nil, let task = original["scheduledTaskId"] as? String,
@@ -319,6 +362,7 @@ final class History {
                         existing["scheduledTaskId"] = task
                     }
                     try SessionStateLedger.apply(shared, to: &existing, id: id)
+                    if let permission { CardPermission.apply(permission, to: &existing) }
                     let repaired = try jsonData(oldRelation) != jsonData(SessionStateLedger.relationship(existing, session: id))
                     if try before != jsonData(existing) {
                         writes.append((target, existing, false, repaired))
@@ -329,11 +373,12 @@ final class History {
                     try ledger.record(id: id, owner: owner.key, value: existing)
                     continue
                 }
-                guard completeContinuation else { throw SyncError("会话接续正文不完整或项目路径已变化，未导入会话。") }
-                var copy = original.filter { allowed.contains($0.key) }
-                copy.merge(relation) { _, new in new }
+                guard session.completeContinuation else { throw SyncError("会话接续正文不完整或项目路径已变化，未导入会话。") }
+                var copy = original.filter { Self.importKeys.contains($0.key) }
+                copy.merge(session.relation) { _, new in new }
                 try SessionStateLedger.apply(shared, to: &copy, id: id)
                 copy["permissionMode"] = "default"
+                if let permission { CardPermission.apply(permission, to: &copy) }
                 copy["remoteControlAutoEligible"] = false
                 graphs[owner, default: [:]][id.lowercased()] = copy
                 starts[owner, default: []].insert(id.lowercased())

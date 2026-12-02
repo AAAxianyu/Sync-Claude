@@ -84,9 +84,16 @@ struct SessionStateLedger {
                   copies.allSatisfy({ owner, fields in
                       let parts = owner.split(separator: "/").map(String.init)
                       return parts.count == 3 && ["Claude", "Claude-3p"].contains(parts[0]) && uuid(parts[1]) && uuid(parts[2])
-                          && Set(fields.keys) == ["archived", "lineage"]
+                          && (Set(fields.keys) == ["archived", "lineage"] ||
+                              entry["permission"] != nil && Set(fields.keys) == ["archived", "lineage", "permission"])
                           && fields.values.allSatisfy { $0.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil }
                   }) else { throw SyncError("会话状态同步基线损坏，已停止同步。") }
+            if let raw = entry["permission"] {
+                guard let permission = raw as? [String: Any],
+                      try jsonData(CardPermission.settings(permission)) == jsonData(permission) else {
+                    throw SyncError("子任务权限同步基线损坏，已停止同步。")
+                }
+            }
             _ = try Self.relationship(lineage, session: id)
         }
     }
@@ -144,8 +151,11 @@ struct SessionStateLedger {
             }
         }
         var observed = baselines
-        for (owner, state) in observations { observed[owner] = try Self.fingerprints(state) }
+        for (owner, state) in observations {
+            observed[owner, default: [:]].merge(try Self.fingerprints(state)) { _, new in new }
+        }
         entries[id] = ["cli": cli, "archived": resolved["archived"]!, "lineage": resolved["lineage"]!, "copies": observed]
+        entries[id]?["permission"] = previous?["permission"]
         return resolved
     }
 
@@ -153,6 +163,9 @@ struct SessionStateLedger {
         guard var entry = entries[id] else { return }
         var copies = entry["copies"] as! [String: [String: String]]
         copies[owner] = try Self.fingerprints(Self.state(value, session: id))
+        if entry["permission"] != nil {
+            copies[owner]?["permission"] = try sha(jsonData(CardPermission.settings(value)))
+        }
         entry["copies"] = copies; entries[id] = entry
     }
 

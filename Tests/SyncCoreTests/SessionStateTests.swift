@@ -21,6 +21,197 @@ extension CoreTests {
         try atomicJSON(value, file)
     }
 
+    func testChildBypassSwitchRepairsOldCopyAndImportsNewWorkspace() throws {
+        let pair = try auditAccounts()
+        let team = try workspace("Claude", b, gateway)
+        let parent = try lineageFixture(pair.source, id: sid, extra: ["bypassChosenInApp": true])
+        let child = try lineageFixture(pair.source, id: gateway, parent: sid, spawned: true,
+                                       extra: ["bypassChosenInApp": true, "sessionPermissionUpdates": ["source-grant"]])
+        let old = try lineageFixture(pair.target, id: gateway, parent: sid, spawned: true, time: 999,
+                                     extra: ["permissionMode": "default", "permissionModePicked": "plan",
+                                             "sessionPermissionUpdates": ["target-grant"], "title": "Target child"])
+        _ = try engine.switchProfile(id: pair.targetID)
+        let fresh = team.appendingPathComponent(child.lastPathComponent)
+        for file in [old, fresh] {
+            let copy = try readJSON(file)
+            XCTAssertEqual(copy["permissionMode"] as? String, "bypassPermissions")
+            XCTAssertEqual(copy["bypassChosenInApp"] as? Bool, true)
+            XCTAssertNil(copy["permissionModePicked"], "A stale lower pick changes Desktop's effective mode on reload")
+        }
+        XCTAssertEqual(try readJSON(old)["title"] as? String, "Target child")
+        XCTAssertEqual(try readJSON(old)["sessionPermissionUpdates"] as? [String], ["target-grant"])
+        for field in ["sessionPermissionUpdates", "remoteMcpServersConfig", "alwaysAllowedReasons"] {
+            XCTAssertNil(try readJSON(fresh)[field])
+        }
+        let ordinaryParent = try readJSON(team.appendingPathComponent(parent.lastPathComponent))
+        XCTAssertEqual(ordinaryParent["permissionMode"] as? String, "default")
+        XCTAssertNil(ordinaryParent["bypassChosenInApp"])
+        let before = try [child, old, fresh].map { try Data(contentsOf: $0) }
+        _ = try engine.switchProfile(id: pair.sourceID)
+        _ = try engine.switchProfile(id: pair.targetID)
+        XCTAssertEqual(try [child, old, fresh].map { try Data(contentsOf: $0) }, before)
+    }
+
+    func testChildPermissionDowngradeAndSubsequentExplicitPickSurviveRoundTrip() throws {
+        let pair = try auditAccounts()
+        _ = try lineageFixture(pair.source, id: sid)
+        let source = try lineageFixture(pair.source, id: gateway, parent: sid, extra: ["bypassChosenInApp": true])
+        let target = pair.target.appendingPathComponent(source.lastPathComponent)
+        _ = try engine.switchProfile(id: pair.targetID)
+        // Desktop may persist a pending downgrade before it changes the running mode.
+        try auditChange(target, ["permissionModePicked": "plan"])
+        _ = try engine.switchProfile(id: pair.sourceID)
+        let downgraded = try readJSON(source)
+        XCTAssertTrue(downgraded["permissionMode"] as? String == "plan" ||
+                      downgraded["permissionModePicked"] as? String == "plan")
+
+        // Selecting Manual changes no transcript, message timestamp or parent link.
+        var manual = downgraded
+        manual["permissionMode"] = "default"
+        manual.removeValue(forKey: "permissionModePicked")
+        manual.removeValue(forKey: "bypassChosenInApp")
+        try atomicJSON(manual, source)
+        _ = try engine.switchProfile(id: pair.targetID)
+        let restored = try readJSON(target)
+        XCTAssertEqual(restored["permissionMode"] as? String, "default")
+        XCTAssertNil(restored["permissionModePicked"])
+        XCTAssertNil(restored["bypassChosenInApp"])
+    }
+
+    func testChildExplicitModeIsIndependentOfParentAndDetachedCardsKeepLocalPermissions() throws {
+        let pair = try auditAccounts()
+        _ = try lineageFixture(pair.source, id: sid, extra: ["bypassChosenInApp": true])
+        let attached = try lineageFixture(pair.source, id: a, parent: sid, extra: ["permissionMode": "plan"])
+        let detached = try lineageFixture(pair.source, id: b, parent: sid, spawned: true,
+                                          extra: ["lineageDetached": true, "bypassChosenInApp": true])
+        _ = try engine.switchProfile(id: pair.targetID)
+        let plan = try readJSON(pair.target.appendingPathComponent(attached.lastPathComponent))
+        XCTAssertEqual(plan["permissionMode"] as? String, "plan")
+        XCTAssertNil(plan["bypassChosenInApp"])
+        let topLevel = try readJSON(pair.target.appendingPathComponent(detached.lastPathComponent))
+        XCTAssertEqual(topLevel["permissionMode"] as? String, "default")
+        XCTAssertNil(topLevel["bypassChosenInApp"])
+    }
+
+    func testConflictingSourceWorkspaceChildModesRollbackSwitch() throws {
+        let pair = try auditAccounts()
+        let secondSource = try workspace("Claude", a, gateway)
+        _ = try lineageFixture(pair.source, id: sid)
+        let source = try lineageFixture(pair.source, id: b, parent: sid, extra: ["bypassChosenInApp": true])
+        let other = try lineageFixture(secondSource, id: b, parent: sid, time: 999, extra: ["permissionMode": "plan"])
+        let files = [source, other]
+        let before = try files.map { try Data(contentsOf: $0) }
+        XCTAssertThrowsError(try engine.switchProfile(id: pair.targetID))
+        XCTAssertEqual(try engine.accountID(), a)
+        XCTAssertEqual(try files.map { try Data(contentsOf: $0) }, before)
+        XCTAssertFalse(exists(pair.target.appendingPathComponent(source.lastPathComponent)))
+        XCTAssertFalse(engine.hasPendingOperation)
+    }
+
+    func testChildBypassSideChatKeepsOriginalParentModeForNativeReload() throws {
+        let pair = try auditAccounts()
+        let team = try workspace("Claude", b, gateway)
+        let parent = try lineageFixture(pair.source, id: sid, extra: ["bypassChosenInApp": true])
+        let link: [String: Any] = ["sessionId": "local_" + sid, "sideSession": true, "userFork": true, "btw": true]
+        let child = try lineageFixture(pair.source, id: b, parent: sid,
+                                       extra: ["spawnedFrom": link, "bypassChosenInApp": true])
+        _ = try lineageFixture(pair.target, id: sid, extra: ["permissionMode": "default"])
+        _ = try lineageFixture(pair.target, id: b, parent: sid, extra: ["spawnedFrom": link, "permissionMode": "default"])
+        _ = try engine.switchProfile(id: pair.targetID)
+        for directory in [pair.target, team] {
+            for name in [parent.lastPathComponent, child.lastPathComponent] {
+                let copy = try readJSON(directory.appendingPathComponent(name))
+                XCTAssertEqual(copy["permissionMode"] as? String, "bypassPermissions")
+                XCTAssertEqual(copy["bypassChosenInApp"] as? Bool, true)
+            }
+        }
+        _ = try engine.switchProfile(id: pair.sourceID)
+        try auditChange(parent, ["permissionMode": "plan", "modeBeforePlan": "bypassPermissions"])
+        _ = try engine.switchProfile(id: pair.targetID)
+        for directory in [pair.target, team] {
+            let copy = try readJSON(directory.appendingPathComponent(parent.lastPathComponent))
+            XCTAssertEqual(copy["permissionMode"] as? String, "plan")
+            XCTAssertEqual(copy["modeBeforePlan"] as? String, "bypassPermissions")
+            XCTAssertEqual(try readJSON(directory.appendingPathComponent(child.lastPathComponent))["permissionMode"] as? String,
+                           "bypassPermissions")
+        }
+    }
+
+    private func legacyDefaultCopy(_ original: [String: Any], to file: URL) throws {
+        // The metadata written by 0.1.10, independent of today's import whitelist.
+        let oldKeys: Set<String> = ["sessionId", "cliSessionId", "cwd", "originCwd", "title", "titleSource",
+                                    "createdAt", "lastActivityAt", "model", "effort", "isArchived", "completedTurns",
+                                    "priorCliSessionIds", "scheduledTaskId"]
+        var copy = original.filter { oldKeys.contains($0.key) }
+        let id = try XCTUnwrap(original["sessionId"] as? String)
+        copy.merge(try SessionLineage.portable(original, session: id)) { _, new in new }
+        copy["permissionMode"] = "default"
+        copy["remoteControlAutoEligible"] = false
+        try atomicJSON(copy, file)
+    }
+
+    private func legacyPermissionMigration(archiveOnly: Bool) throws {
+        let pair = try auditAccounts()
+        let realFile = try lineageFixture(pair.target, id: gateway, parent: sid, spawned: true,
+                                          extra: ["bypassChosenInApp": true])
+        let original = try readJSON(realFile)
+        let oldFile = pair.source.appendingPathComponent(realFile.lastPathComponent)
+        _ = try engine.archive()
+        try legacyDefaultCopy(original, to: oldFile)
+        if archiveOnly { try legacyDefaultCopy(original, to: realFile) }
+        let childID = "local_" + gateway
+        let state = try SessionStateLedger.state(original, session: childID)
+        let fields = try SessionStateLedger.fingerprints(state)
+        let oldCopies = ["Claude/\(a)/\(org)": fields, "Claude/\(b)/\(org)": fields]
+        let entry: [String: Any] = ["cli": gateway, "archived": false, "lineage": state["lineage"]!, "copies": oldCopies]
+        try atomicJSON(["version": 1, "sessions": [childID: entry]], engine.history.sessionStateFile)
+        // The first switch is *away* from the account damaged by the previous importer.
+        _ = try engine.switchProfile(id: pair.targetID)
+        _ = try engine.switchProfile(id: pair.sourceID)
+        for file in [oldFile, realFile] {
+            let copy = try readJSON(file)
+            XCTAssertEqual(copy["permissionMode"] as? String, "bypassPermissions")
+            XCTAssertEqual(copy["bypassChosenInApp"] as? Bool, true)
+        }
+    }
+
+    func testChildLegacyDefaultCannotDowngradeOriginalOnFirstSwitchAfterUpgrade() throws {
+        try legacyPermissionMigration(archiveOnly: false)
+    }
+
+    func testChildLegacyDefaultsRecoverFromVerifiedArchiveWithOldLedger() throws {
+        try legacyPermissionMigration(archiveOnly: true)
+    }
+
+    func testChildPermissionsExcludeCurrentRemoteSessionFormats() throws {
+        let pair = try auditAccounts()
+        _ = try lineageFixture(pair.source, id: sid)
+        let remoteFields: [[String: Any]] = [
+            ["sshConfig": ["sshHost": "fixture.invalid", "sshPort": 22]],
+            ["wslConfig": ["distro": "Ubuntu"]],
+            ["remoteTarget": ["kind": "ssh", "sshHost": "fixture.invalid"]]
+        ]
+        var absent: [URL] = [], unchanged: [(URL, Data)] = []
+        for fields in remoteFields {
+            let remoteSource = try lineageFixture(pair.source, id: UUID().uuidString, parent: sid, extra: fields)
+            absent.append(pair.target.appendingPathComponent(remoteSource.lastPathComponent))
+            let id = UUID().uuidString
+            _ = try lineageFixture(pair.source, id: id, parent: sid, extra: ["bypassChosenInApp": true])
+            let remoteTarget = try lineageFixture(pair.target, id: id, parent: sid,
+                                                  extra: fields.merging(["permissionMode": "plan"]) { _, new in new })
+            unchanged.append((remoteTarget, try Data(contentsOf: remoteTarget)))
+        }
+        let local = try lineageFixture(pair.source, id: b, parent: sid,
+                                       extra: ["sshConfig": NSNull(), "wslConfig": NSNull(), "remoteTarget": NSNull(),
+                                               "bypassChosenInApp": true])
+        _ = try engine.switchProfile(id: pair.targetID)
+        for file in absent { XCTAssertFalse(exists(file)) }
+        for (file, before) in unchanged { XCTAssertEqual(try Data(contentsOf: file), before) }
+        let imported = try readJSON(pair.target.appendingPathComponent(local.lastPathComponent))
+        XCTAssertEqual(imported["permissionMode"] as? String, "bypassPermissions")
+        XCTAssertEqual(imported["bypassChosenInApp"] as? Bool, true)
+    }
+
     func testAuditArchiveShouldReachExistingAccountCopy() throws {
         let pair = try auditAccounts()
         let source = try fixture(pair.source)

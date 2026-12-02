@@ -85,6 +85,12 @@ enum SessionLineage {
         return parent.flatMap { validSession($0) ? $0.lowercased() : nil }
     }
 
+    static func btwPermissionParent(of value: [String: Any]) -> String? {
+        guard value["lineageDetached"] as? Bool != true, let link = value["spawnedFrom"] as? [String: Any],
+              ["btw", "sideSession", "userFork"].allSatisfy({ link[$0] as? Bool == true }) else { return nil }
+        return (link["sessionId"] as? String)?.lowercased()
+    }
+
     static func validateGraph(_ records: [String: [String: Any]], startingAt starts: Set<String>) throws {
         var completed = Set<String>()
         for start in starts {
