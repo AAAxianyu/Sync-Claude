@@ -464,4 +464,57 @@ extension CoreTests {
             try fm.removeItem(at: stale)
         }
     }
+
+    func testRelocatedWorktreeChildRetainsBypassWhenSwitchingAccounts() throws {
+        let source = try owner("Claude", b), target = try owner("Claude-3p", a)
+        try selectOfficial(b)
+        try atomicJSON(["lastKnownAccountUuid": a], engine.third.appendingPathComponent("config.json"))
+        let project = root.appendingPathComponent("project")
+        let worktree = project.appendingPathComponent(".claude/worktrees/card")
+        _ = try lineageFixture(source, id: sid)
+        _ = try lineageFixture(source, id: b, parent: sid, time: 200, extra: [
+            "cwd": project.path, "originCwd": project.path, "bypassChosenInApp": true
+        ])
+        let card = try lineageFixture(target, id: b, parent: sid, extra: [
+            "cwd": worktree.path, "originCwd": project.path, "worktreePath": worktree.path, "permissionMode": "default"
+        ])
+        // After relocation, the same CLI ID has a stale shorter file as well as the active transcript.
+        let stale = root.appendingPathComponent(".claude/projects/-fixture/\(b).jsonl")
+        let live = root.appendingPathComponent(".claude/projects/-main/\(b).jsonl")
+        let prefix = try Data(contentsOf: stale)
+        let full = prefix + Data("{\"type\":\"relocated\"}\n{\"type\":\"assistant\"}\n".utf8)
+        try atomicData(full, live)
+
+        _ = try engine.switchProfile(id: gateway)
+        let imported = try readJSON(card)
+        XCTAssertEqual(imported["permissionMode"] as? String, "bypassPermissions")
+        XCTAssertEqual(imported["bypassChosenInApp"] as? Bool, true)
+        XCTAssertEqual(imported["cwd"] as? String, worktree.path)
+        XCTAssertEqual(try engine.history.transcripts()[b], live)
+        XCTAssertEqual(try transcriptSnapshots(b), [full])
+        XCTAssertEqual(try Data(contentsOf: stale), prefix)
+        XCTAssertEqual(try Data(contentsOf: live), full)
+    }
+
+    func testChildPermissionSwitchRejectsUnrelatedProjectRootsWithSameCLI() throws {
+        let source = try owner("Claude", b), target = try owner("Claude-3p", a)
+        try selectOfficial(b)
+        try atomicJSON(["lastKnownAccountUuid": a], engine.third.appendingPathComponent("config.json"))
+        let project = root.appendingPathComponent("project"), unrelated = root.appendingPathComponent("unrelated")
+        let worktree = unrelated.appendingPathComponent(".claude/worktrees/card")
+        _ = try lineageFixture(source, id: sid)
+        _ = try lineageFixture(source, id: b, parent: sid, time: 200, extra: [
+            "cwd": project.path, "originCwd": project.path, "bypassChosenInApp": true
+        ])
+        let card = try lineageFixture(target, id: b, parent: sid, extra: [
+            "cwd": worktree.path, "originCwd": unrelated.path, "worktreePath": worktree.path, "permissionMode": "default"
+        ])
+        let before = try Data(contentsOf: card)
+        XCTAssertThrowsError(try engine.switchProfile(id: gateway)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("项目路径"), error.localizedDescription)
+        }
+        XCTAssertEqual(try Data(contentsOf: card), before)
+        XCTAssertEqual(try engine.mode(), "1p")
+        XCTAssertFalse(engine.hasPendingOperation)
+    }
 }

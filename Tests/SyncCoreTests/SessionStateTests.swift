@@ -93,6 +93,24 @@ extension CoreTests {
         XCTAssertNil(topLevel["bypassChosenInApp"])
     }
 
+    func testChildNativeChoiceMarkersPreserveExplicitFalseAndNeverCoerceNumericConsent() throws {
+        let pair = try auditAccounts()
+        let manualAuto = try lineageFixture(pair.source, id: a, parent: sid,
+                                            extra: ["permissionMode": "auto", "autoChosenInApp": false])
+        let adoptedAuto = try lineageFixture(pair.source, id: b, parent: sid,
+                                             extra: ["permissionMode": "auto", "autoChosenInApp": "adopted"])
+        let bypass = try lineageFixture(pair.source, id: gateway, parent: sid, extra: ["bypassChosenInApp": 1])
+        _ = try engine.switchProfile(id: pair.targetID)
+        let manual = try readJSON(pair.target.appendingPathComponent(manualAuto.lastPathComponent))
+        XCTAssertEqual(manual["permissionMode"] as? String, "auto")
+        XCTAssertEqual(manual["autoChosenInApp"] as? Bool, false)
+        let adopted = try readJSON(pair.target.appendingPathComponent(adoptedAuto.lastPathComponent))
+        XCTAssertEqual(adopted["autoChosenInApp"] as? String, "adopted")
+        let copied = try readJSON(pair.target.appendingPathComponent(bypass.lastPathComponent))
+        XCTAssertEqual(copied["permissionMode"] as? String, "bypassPermissions")
+        XCTAssertNil(copied["bypassChosenInApp"], "Desktop only recognizes the JSON boolean true as consent")
+    }
+
     func testConflictingSourceWorkspaceChildModesRollbackSwitch() throws {
         let pair = try auditAccounts()
         let secondSource = try workspace("Claude", a, gateway)
@@ -183,11 +201,75 @@ extension CoreTests {
         try legacyPermissionMigration(archiveOnly: true)
     }
 
+    func testChildConflictingArchivedChoicesCannotBeDecidedByIndexOrder() throws {
+        let pair = try auditAccounts()
+        let rich = try lineageFixture(pair.source, id: gateway, parent: sid, extra: ["bypassChosenInApp": true])
+        _ = try engine.archive()
+        var plan = try readJSON(rich)
+        plan["permissionMode"] = "plan"
+        plan.removeValue(forKey: "bypassChosenInApp")
+        try atomicJSON(plan, rich)
+        _ = try engine.archive()
+        try fm.removeItem(at: rich)
+        XCTAssertThrowsError(try engine.switchProfile(id: pair.targetID))
+        XCTAssertFalse(exists(pair.target.appendingPathComponent(rich.lastPathComponent)))
+        XCTAssertEqual(try engine.accountID(), a)
+        XCTAssertFalse(engine.hasPendingOperation)
+    }
+
+    private func switchFromRewrittenLegacyCopy(explicitManualPick: Bool) throws {
+        let pair = try auditAccounts()
+        let original = try lineageFixture(pair.target, id: gateway, parent: sid, extra: ["bypassChosenInApp": true])
+        let clone = pair.source.appendingPathComponent(original.lastPathComponent)
+        try legacyDefaultCopy(readJSON(original), to: clone)
+        _ = try engine.archive()
+        // Desktop reserializes arrays absent from the initial 0.1.10 import.
+        var fields: [String: Any] = ["alwaysAllowedReasons": [String](), "sessionPermissionUpdates": [String]()]
+        if explicitManualPick { fields["permissionModePicked"] = "default" }
+        try auditChange(clone, fields)
+        _ = try engine.switchProfile(id: pair.targetID)
+        let copy = try readJSON(original)
+        XCTAssertEqual(copy["permissionMode"] as? String, explicitManualPick ? "default" : "bypassPermissions")
+        XCTAssertEqual(copy["bypassChosenInApp"] as? Bool, explicitManualPick ? nil : true)
+    }
+
+    func testChildNativeResaveOfKnownLegacyDefaultDoesNotEraseOriginalBypass() throws {
+        try switchFromRewrittenLegacyCopy(explicitManualPick: false)
+    }
+
+    func testChildExplicitManualPickTakesPrecedenceOverHistoricDefaultCopy() throws {
+        try switchFromRewrittenLegacyCopy(explicitManualPick: true)
+    }
+
+    func testChildNativeConsumptionOfPendingPickDoesNotConflictWithARealPermissionEdit() throws {
+        let pair = try auditAccounts()
+        let source = try lineageFixture(pair.source, id: gateway, parent: sid,
+                                       extra: ["permissionModePicked": "plan", "bypassChosenInApp": true])
+        let target = pair.target.appendingPathComponent(source.lastPathComponent)
+        _ = try engine.switchProfile(id: pair.targetID)
+        // A merely reopened its pending Bypass -> Plan record. B made a new choice.
+        var consumed = try readJSON(source)
+        consumed["permissionMode"] = "plan"
+        consumed["modeBeforePlan"] = "bypassPermissions"
+        consumed.removeValue(forKey: "bypassChosenInApp")
+        consumed.removeValue(forKey: "permissionModePicked")
+        try atomicJSON(consumed, source)
+        var edit = try readJSON(target)
+        edit["permissionMode"] = "acceptEdits"
+        for key in ["bypassChosenInApp", "permissionModePicked", "modeBeforePlan"] { edit.removeValue(forKey: key) }
+        try atomicJSON(edit, target)
+        _ = try engine.switchProfile(id: pair.sourceID)
+        let updated = try readJSON(source)
+        XCTAssertEqual(updated["permissionMode"] as? String, "acceptEdits")
+        XCTAssertNil(updated["permissionModePicked"])
+        XCTAssertNil(updated["bypassChosenInApp"])
+    }
+
     func testChildPermissionsExcludeCurrentRemoteSessionFormats() throws {
         let pair = try auditAccounts()
         _ = try lineageFixture(pair.source, id: sid)
         let remoteFields: [[String: Any]] = [
-            ["sshConfig": ["sshHost": "fixture.invalid", "sshPort": 22]],
+            ["sshConfig": ["sshHost": "fixture.invalid", "sshPort": 22], "cwd": #"C:\repo"#],
             ["wslConfig": ["distro": "Ubuntu"]],
             ["remoteTarget": ["kind": "ssh", "sshHost": "fixture.invalid"]]
         ]

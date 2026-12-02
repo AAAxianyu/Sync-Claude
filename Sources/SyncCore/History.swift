@@ -143,13 +143,13 @@ final class History {
         for owner in try owners() {
             for file in try fm.contentsOfDirectory(at: owner.directory, includingPropertiesForKeys: nil) where file.pathExtension == "json" && file.lastPathComponent.hasPrefix("local_") {
                 let value = try readNativeRecordJSON(file, running: desktopRunning)
+                // Remote sessions may have a non-POSIX cwd or no local CLI id.
+                if !Self.isLocal(value) { continue }
                 guard let id = value["sessionId"] as? String, validSession(id), file.lastPathComponent == id + ".json",
                       let cwd = value["cwd"] as? String, cwd.hasPrefix("/"),
                       isInitializingCodeRecord(value) || (value["cliSessionId"] as? String).map(uuid) == true else {
                     throw SyncError("发现不支持的 Code 记录格式，未修改原记录：\(file.lastPathComponent)")
                 }
-                // SSH/cloud records require their original remote context. Never relabel them as local.
-                if !Self.isLocal(value) { continue }
                 records.append(Record(owner: owner, file: file, value: value))
             }
         }
@@ -322,10 +322,11 @@ final class History {
             let child = SessionLineage.parent(of: shared["lineage"] as! [String: Any]) != nil
             let permission: [String: Any]?
             if child || btwParents.contains(id.lowercased()) {
-                guard session.eligible.allSatisfy({ $0.value["cwd"] as? String == original["cwd"] as? String }) else {
+                guard session.eligible.allSatisfy({ Self.sameCardProject($0.value, original) }) else {
                     throw SyncError("子任务卡片的项目路径在工作区之间不一致，已停止同步权限。")
                 }
-                permission = try ledger.resolvePermission(id: id, copies: session.eligible, sources: sourceKeys) {
+                permission = try ledger.resolvePermission(id: id, copies: session.eligible, sources: sourceKeys,
+                                                          isImported: isImportedDefault) {
                     try self.archivedCardPermission(id: id, cli: cli, original: original, child: child)
                 }
             } else {
@@ -362,7 +363,9 @@ final class History {
                         existing["scheduledTaskId"] = task
                     }
                     try SessionStateLedger.apply(shared, to: &existing, id: id)
-                    if let permission { CardPermission.apply(permission, to: &existing) }
+                    if let permission, try jsonData(CardPermission.settings(existing)) != jsonData(CardPermission.resumed(permission)) {
+                        CardPermission.apply(permission, to: &existing)
+                    }
                     let repaired = try jsonData(oldRelation) != jsonData(SessionStateLedger.relationship(existing, session: id))
                     if try before != jsonData(existing) {
                         writes.append((target, existing, false, repaired))
