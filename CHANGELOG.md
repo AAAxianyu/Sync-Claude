@@ -1,7 +1,8 @@
 # Changelog
 
-## 未发布
+## 0.1.12 — 2026-12-02
 
+- macOS（Apple Silicon）改用 DMG 安装包。打开磁盘映像，将 Sync Claude 拖到「应用程序」即可安装或替换旧版。
 - 切换账号时，为目标账号尚未设置的本机项目文件夹补齐“询问”或“接受编辑”的默认模式，用于随后新建的 Code 会话。已有设置优先，仍需由 Claude 迁移的旧偏好会保留。Auto、Bypass 及其确认记录由各账号在 Claude 中管理。感谢 @AAAxianyu 提出文件夹默认模式的迁移方案。[PR #6](https://github.com/Chiiz0/Sync-Claude/pull/6)
 
 ## 0.1.11 — 2026-12-01

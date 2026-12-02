@@ -17,7 +17,7 @@
 
 | 平台 | 安装方式 |
 | --- | --- |
-| macOS 13 或更高版本 · Apple Silicon | 下载 `macos-arm64.zip` 结尾的压缩包，解压并将 **Sync Claude.app** 移到“应用程序”后打开。发行包已通过 Apple 公证。 |
+| macOS 13 或更高版本 · Apple Silicon | 打开以 `macos-arm64.dmg` 结尾的已公证磁盘映像，将 **Sync Claude.app** 拖到映像内的 **Applications**。弹出映像，再从“应用程序”打开。 |
 | Ubuntu 24.04 / 26.04 LTS · amd64 | 下载 `_amd64.deb` 结尾的安装包，在下载目录运行下方命令，然后从应用菜单打开 **Sync Claude**。 |
 
 ```sh
@@ -41,11 +41,12 @@ git clone https://github.com/Chiiz0/Sync-Claude.git
 cd Sync-Claude
 ```
 
-**macOS** 需要 Xcode 和 Swift 5.9 或更高版本。构建产物为 `dist/Sync Claude.app`。
+**macOS** 需要 Xcode 和 Swift 5.9 或更高版本。以下命令先生成 `dist/Sync Claude.app`，再将它打包为同目录下的 DMG。
 
 ```sh
 swift test
 zsh scripts/build-app.sh
+zsh scripts/build-dmg.sh
 ```
 
 **Ubuntu** 使用 Ubuntu 24.04 和 Swift 6.1 构建。其他 Ubuntu 环境可通过 Docker 运行同一打包脚本，生成的 `.deb` 位于 `dist/`。

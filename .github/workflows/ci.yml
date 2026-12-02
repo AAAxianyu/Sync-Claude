@@ -20,6 +20,22 @@ jobs:
           SYNC_CLAUDE_TEST_DESKTOP_VERSION: 4.4212.0
       - name: Build app (ad-hoc signed)
         run: zsh scripts/build-app.sh
+      - name: Build and verify the macOS disk image
+        shell: bash
+        run: |
+          set -euo pipefail
+          zsh scripts/build-dmg.sh
+          binary='Sync Claude.app/Contents/MacOS/SyncClaude'
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' 'dist/Sync Claude.app/Contents/Info.plist')
+          image="dist/Sync-Claude-$version-macos-$(uname -m).dmg"
+          hdiutil verify "$image"
+          codesign --verify --strict "$image"
+          mounted=$(mktemp -d "$RUNNER_TEMP/sync-claude-mount.XXXXXX")
+          hdiutil attach -readonly -nobrowse -mountpoint "$mounted" "$image"
+          trap 'hdiutil detach "$mounted"' EXIT
+          test "$(readlink "$mounted/Applications")" = "/Applications"
+          codesign --verify --deep --strict "$mounted/Sync Claude.app"
+          cmp "dist/$binary" "$mounted/$binary"
 
   ubuntu:
     runs-on: ubuntu-24.04
