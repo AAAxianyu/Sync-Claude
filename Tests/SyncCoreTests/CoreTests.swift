@@ -446,4 +446,22 @@ extension CoreTests {
             XCTAssertTrue(error.localizedDescription.contains("内容不同"))
         }
     }
+    func testRelocatedTranscriptLeftoverUsesCopyThatContainsTheOther() throws {
+        let dir = try owner("Claude-3p", a); _ = try fixture(dir, transcript: false)
+        let prefix = Data("{\"a\":1}\n{\"b\":2}\n".utf8), full = prefix + Data("{\"type\":\"relocated\"}\n{\"c\":3}\n".utf8)
+        let live = root.appendingPathComponent(".claude/projects/-main/\(sid).jsonl")
+        // Directory order is not guaranteed, so check both placements of the stale copy.
+        for staleProject in ["-a-worktree", "-z-worktree"] {
+            let stale = root.appendingPathComponent(".claude/projects/\(staleProject)/\(sid).jsonl")
+            try atomicData(prefix, stale); try atomicData(full, live)
+            XCTAssertEqual(try engine.history.transcripts()[sid], live)
+            _ = try engine.archive()
+            XCTAssertEqual(try transcriptSnapshots(), [full])
+            XCTAssertTrue(try engine.status().sessions.allSatisfy { $0.transcriptAvailable })
+            // Both native files are left untouched.
+            XCTAssertEqual(try Data(contentsOf: stale), prefix)
+            XCTAssertEqual(try Data(contentsOf: live), full)
+            try fm.removeItem(at: stale)
+        }
+    }
 }

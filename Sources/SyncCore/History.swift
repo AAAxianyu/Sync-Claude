@@ -17,14 +17,23 @@ struct TranscriptIndex {
 
     subscript(id: String) -> URL? {
         get throws {
-            guard let matches = files[id], let first = matches.first else { return nil }
+            guard let matches = files[id], var chosen = matches.first else { return nil }
             if matches.count > 1 {
-                let digest = try digestTree(first)
-                for other in matches.dropFirst() where try digestTree(other) != digest {
-                    throw SyncError("会话正文 \(id) 出现在多个项目且内容不同，请先处理冲突。")
+                // When Claude relocates a session to another project folder (for example out of a
+                // worktree), it copies the JSONL there, keeps appending to the new copy and leaves the
+                // old file behind. That leftover is a byte prefix of the live copy, so use the copy that
+                // contains every other one. Copies that diverge are still a real conflict.
+                var longest = try Data(contentsOf: chosen)
+                for other in matches.dropFirst() {
+                    let data = try Data(contentsOf: other)
+                    if longest.starts(with: data) { continue }
+                    guard data.starts(with: longest) else {
+                        throw SyncError("会话正文 \(id) 出现在多个项目且内容不同，请先处理冲突。")
+                    }
+                    longest = data; chosen = other
                 }
             }
-            return first
+            return chosen
         }
     }
 }
