@@ -213,7 +213,8 @@ final class History {
     func info(_ d: [String: Any], _ ts: TranscriptIndex) throws -> SessionInfo {
         SessionInfo(id: d["sessionId"] as? String ?? "", title: d["title"] as? String ?? "未命名会话", project: d["originCwd"] as? String ?? d["cwd"] as? String ?? "", lastActivity: (d["lastActivityAt"] as? NSNumber)?.doubleValue ?? 0, transcriptAvailable: try ts[d["cliSessionId"] as? String ?? ""] != nil, archived: d["isArchived"] as? Bool ?? false, initializing: isInitializingCodeRecord(d), scheduledTaskID: d["scheduledTaskId"] as? String)
     }
-    // Reconcile shared state independently from account-local settings and permissions.
+    // Reconcile shared state independently from account-local settings and approvals. The
+    // session permission mode is shared (see SessionPermission); individual approvals are not.
     func merge(from sources: [Owner] = [], into targets: [Owner], transaction: Transaction) throws -> Int {
         let deleted = try deletedSessions()
         let index = try readJSON(vault.appendingPathComponent("index.json"), optional: true)
@@ -224,6 +225,9 @@ final class History {
         let oldLedger = try readJSON(sessionStateFile, optional: true)
         var ledger = try SessionStateLedger(oldLedger)
         ledger.entries = ledger.entries.filter { deleted[$0.key.lowercased()] == nil }
+        let oldPermissions = try readJSON(permissionStateFile, optional: true)
+        var permissions = try SessionPermissionLedger(oldPermissions)
+        permissions.entries = permissions.entries.filter { deleted[$0.key.lowercased()] == nil }
         let lineage = SessionLineageResolver(vault: vault, records: current)
         let linked = Dictionary(grouping: current.filter { $0.value["scheduledTaskId"] is String }, by: \.id)
         var writes: [(target: URL, value: [String: Any], added: Bool, repaired: Bool)] = []
@@ -276,6 +280,7 @@ final class History {
             fallback.merge(relation) { _, new in new }
             let shared = try ledger.resolve(id: id, cli: cli, copies: eligible, sources: sourceKeys,
                                             fallback: SessionStateLedger.state(fallback, session: id), continuation: continuation)
+            let permission = permissions.resolve(id: id, copies: eligible, sources: sourceKeys, fallback: original)
             let taskIDs = Set((linked[id] ?? []).filter { $0.value["cliSessionId"] as? String == cli }.compactMap { $0.value["scheduledTaskId"] as? String })
             guard taskIDs.count <= 1 else { throw SyncError("会话 \(id) 的定时任务关联冲突，请先检查各账号记录。") }
             if let task = taskIDs.first { original["scheduledTaskId"] = task }
@@ -310,26 +315,35 @@ final class History {
                         existing["scheduledTaskId"] = task
                     }
                     try SessionStateLedger.apply(shared, to: &existing, id: id)
+                    var permissionChanged = false
+                    if let current = SessionPermission.mode(existing), current != permission, try permits(permission, in: owner) {
+                        SessionPermission.apply(permission, to: &existing)
+                        permissionChanged = true
+                    }
                     let repaired = try jsonData(oldRelation) != jsonData(SessionStateLedger.relationship(existing, session: id))
                     if try before != jsonData(existing) {
                         writes.append((target, existing, false, repaired))
                         graphs[owner, default: [:]][id.lowercased()] = existing
                         starts[owner, default: []].insert(id.lowercased())
                         transaction.sessionStateUpdates += 1
+                        if permissionChanged { transaction.permissionUpdates += 1 }
                     }
                     try ledger.record(id: id, owner: owner.key, value: existing)
+                    permissions.record(id: id, owner: owner.key, value: existing)
                     continue
                 }
                 guard completeContinuation else { throw SyncError("会话接续正文不完整或项目路径已变化，未导入会话。") }
                 var copy = original.filter { allowed.contains($0.key) }
                 copy.merge(relation) { _, new in new }
                 try SessionStateLedger.apply(shared, to: &copy, id: id)
-                copy["permissionMode"] = "default"
+                // Only the mode travels; approvals were already excluded by `allowed`.
+                SessionPermission.apply(try permits(permission, in: owner) ? permission : "default", to: &copy)
                 copy["remoteControlAutoEligible"] = false
                 graphs[owner, default: [:]][id.lowercased()] = copy
                 starts[owner, default: []].insert(id.lowercased())
                 writes.append((target, copy, true, false))
                 try ledger.record(id: id, owner: owner.key, value: copy)
+                permissions.record(id: id, owner: owner.key, value: copy)
             }
         }
         // Check each resulting workspace before writing any of its planned records. Missing
@@ -343,6 +357,9 @@ final class History {
         }
         if !targets.isEmpty, try jsonData(oldLedger) != jsonData(ledger.document) {
             try transaction.write(ledger.document, to: sessionStateFile)
+        }
+        if !targets.isEmpty, try jsonData(oldPermissions) != jsonData(permissions.document) {
+            try transaction.write(permissions.document, to: permissionStateFile)
         }
         return writes.filter(\.added).count
     }

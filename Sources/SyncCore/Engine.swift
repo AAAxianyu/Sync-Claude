@@ -158,8 +158,9 @@ public final class Engine {
                 let taskSummary = transaction.taskImports > 0 ? "已新增 \(transaction.taskImports) 份本机定时任务副本，保留启用/暂停状态；新工作区使用默认权限。" : ""
                 let workspaceSummary = transaction.syncedWorkspaceCount > 1 ? "已同步此账号的 \(transaction.syncedWorkspaceCount) 个本地工作区；请在 Claude 中选择个人或团队工作区。" : ""
                 let lineageSummary = transaction.lineageRepairs > 0 ? "已修复 \(transaction.lineageRepairs) 份会话树关联。" : ""
+                let permissionSummary = transaction.permissionUpdates + transaction.folderPermissionImports > 0 ? "已同步 \(transaction.permissionUpdates) 份已有会话的权限模式、\(transaction.folderPermissionImports) 个文件夹默认权限。" : ""
                 let stateSummary = transaction.sessionStateUpdates > 0 ? "已更新 \(transaction.sessionStateUpdates) 份已有会话状态，其中正文接续 \(transaction.continuationRepairs) 份。" : ""
-                return Outcome(message: "\(operation)完成，\(countLabel) \(added) \(countUnit)。\(workspaceSummary)\(stateSummary)\(lineageSummary)\(taskSummary)\(deletionSummary)\(suffix)", added: added)
+                return Outcome(message: "\(operation)完成，\(countLabel) \(added) \(countUnit)。\(workspaceSummary)\(stateSummary)\(permissionSummary)\(lineageSummary)\(taskSummary)\(deletionSummary)\(suffix)", added: added)
             } catch {
                 if process.running {
                     throw SyncError("Claude 意外重新启动；已保留恢复日志。请退出 Claude 后点击“恢复未完成操作”。")

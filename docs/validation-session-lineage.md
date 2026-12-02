@@ -15,7 +15,7 @@
 ## 修复行为
 
 - 新导入记录保留本地父会话 ID、分叉消息 UUID、脱离层级状态，以及 `spawnedFrom` 内的 `sessionId`、`taskId`、`name`、`title`、`sideSession`、`userFork`、`handOff`、`btw`、`deletedParent`。
-- 不复制 `wakeParent`、`sharedCheckout`、`sharedFolder`、权限批准或其他执行状态。新记录沿用默认权限；已有记录保留目标自己的权限、标题和设置。
+- 不复制 `wakeParent`、`sharedCheckout`、`sharedFolder`、权限批准或其他执行状态。权限模式的携带规则见 README “会话权限模式随会话切换”；已有记录保留目标自己的审批、标题和设置。
 - 仅修复完全没有会话树字段的旧副本；已有明确父关系或 `lineageDetached` 保持不变。与定时任务关联修复在同一事务中完成。
 - 关联来源必须同时匹配 `sessionId` 和 `cliSessionId`。优先使用仍保留关联的当前原始记录；没有时才使用该会话经过内容哈希核验的历史版本，不只依赖可能已经指向无关联副本的最新索引。
 - 同优先级来源按 `lastActivityAt` 选择较新版本；最新版本结构冲突时停止，不按目录顺序猜测。当前显式脱离状态可以优先于旧归档，因为层级操作不一定更新正文活动时间。

@@ -68,6 +68,7 @@ extension History {
             ledger.entries = ledger.entries.filter { deleted[$0.key.lowercased()] == nil }
             if try jsonData(before) != jsonData(ledger.document) { try transaction.write(ledger.document, to: sessionStateFile) }
         }
+        try dropPermissionState({ deleted[$0.lowercased()] == nil }, transaction: transaction)
         var count = 0
         for record in try records() {
             guard let timestamp = deleted[record.id.lowercased()] else { continue }

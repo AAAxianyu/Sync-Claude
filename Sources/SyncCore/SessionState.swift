@@ -181,12 +181,21 @@ extension History {
     /// A directory restoration is not a new archive/reparent action. Rebase its
     /// observed fingerprints while retaining the canonical state for the next sync.
     func noteRestoredState(ownerKey: String, transaction: Transaction) throws {
-        guard exists(sessionStateFile) else { return }
-        let before = try readJSON(sessionStateFile)
-        var ledger = try SessionStateLedger(before)
-        for record in try records() where record.owner.key == ownerKey && !record.initializing {
-            try ledger.record(id: record.id, owner: ownerKey, value: record.value)
+        if exists(sessionStateFile) {
+            let before = try readJSON(sessionStateFile)
+            var ledger = try SessionStateLedger(before)
+            for record in try records() where record.owner.key == ownerKey && !record.initializing {
+                try ledger.record(id: record.id, owner: ownerKey, value: record.value)
+            }
+            if try jsonData(before) != jsonData(ledger.document) { try transaction.write(ledger.document, to: sessionStateFile) }
         }
-        if try jsonData(before) != jsonData(ledger.document) { try transaction.write(ledger.document, to: sessionStateFile) }
+        if exists(permissionStateFile) {
+            let old = try readJSON(permissionStateFile)
+            var permissions = try SessionPermissionLedger(old)
+            for record in try records() where record.owner.key == ownerKey && !record.initializing {
+                permissions.record(id: record.id, owner: ownerKey, value: record.value)
+            }
+            if try jsonData(old) != jsonData(permissions.document) { try transaction.write(permissions.document, to: permissionStateFile) }
+        }
     }
 }

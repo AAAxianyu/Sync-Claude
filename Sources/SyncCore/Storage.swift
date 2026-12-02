@@ -120,6 +120,8 @@ final class Transaction {
     var lineageRepairs = 0
     var sessionStateUpdates = 0
     var continuationRepairs = 0
+    var permissionUpdates = 0
+    var folderPermissionImports = 0
     var syncedWorkspaceCount = 0
     var pending: URL { root.appendingPathComponent("pending.json") }
     init(root: URL, operation: String) throws {
