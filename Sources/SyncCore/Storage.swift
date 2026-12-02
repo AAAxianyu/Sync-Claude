@@ -116,6 +116,7 @@ final class Transaction {
     let folder: URL
     var journal: Journal
     var beforeWrite: (() throws -> Void)?
+    var folderDefaultImports = 0
     var taskImports = 0
     var lineageRepairs = 0
     var sessionStateUpdates = 0
