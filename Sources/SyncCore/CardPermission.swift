@@ -92,6 +92,14 @@ extension SessionStateLedger {
         guard choices.count <= 1 else {
             throw SyncError("会话 \(id) 的权限模式在多个工作区有冲突，请在 Claude 中统一该卡片的权限后重试。")
         }
+        if previous == nil, !candidates.isEmpty, candidates.allSatisfy({ CardPermission.isUnconfirmedDefault($0.value) }) {
+            // The only surviving records could be used pre-upgrade imports. Verify
+            // the archive also agrees before accepting their implicit Manual mode.
+            let archived = try fallback()
+            guard try choices[CardPermission.fingerprint(archived)] != nil else {
+                throw SyncError("会话 \(id) 现有副本的默认权限与历史选择不一致，请在原卡片确认权限后同步。")
+            }
+        }
         let settings = try choices.values.first ?? previous ?? fallback()
         for record in copies {
             fingerprints[record.owner.key] = try CardPermission.fingerprint(CardPermission.settings(record.value))

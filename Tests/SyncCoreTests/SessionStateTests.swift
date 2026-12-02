@@ -241,6 +241,20 @@ extension CoreTests {
         try switchFromRewrittenLegacyCopy(explicitManualPick: true)
     }
 
+    func testMatchingDestinationKeepsItsPendingNativeDowngrade() throws {
+        let pair = try auditAccounts()
+        _ = try lineageFixture(pair.source, id: gateway, parent: sid, extra: ["permissionMode": "default"])
+        let child = try lineageFixture(pair.target, id: gateway, parent: sid, extra: [
+            "permissionMode": "bypassPermissions", "permissionModePicked": "default",
+            "bypassChosenInApp": true, "chromePermissionMode": "skip_all_permission_checks"
+        ])
+        _ = try engine.switchProfile(id: pair.targetID)
+        let target = try readJSON(child)
+        // Desktop consumes this pick and revokes its own local browser grant on reload.
+        XCTAssertEqual(target["permissionModePicked"] as? String, "default")
+        XCTAssertEqual(target["permissionMode"] as? String, "bypassPermissions")
+    }
+
     func testChildNativeConsumptionOfPendingPickDoesNotConflictWithARealPermissionEdit() throws {
         let pair = try auditAccounts()
         let source = try lineageFixture(pair.source, id: gateway, parent: sid,

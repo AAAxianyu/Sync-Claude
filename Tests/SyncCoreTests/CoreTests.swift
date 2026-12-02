@@ -517,4 +517,35 @@ extension CoreTests {
         XCTAssertEqual(try engine.mode(), "1p")
         XCTAssertFalse(engine.hasPendingOperation)
     }
+
+    func testUsedLegacyDefaultCannotSilentlyReplaceArchivedOnlyBypass() throws {
+        let source = try owner("Claude", b), target = try owner("Claude-3p", a)
+        try selectOfficial(b)
+        try atomicJSON(["lastKnownAccountUuid": a], engine.third.appendingPathComponent("config.json"))
+        _ = try lineageFixture(source, id: sid)
+        let card = try lineageFixture(source, id: b, parent: sid, extra: ["bypassChosenInApp": true])
+        _ = try engine.archive()
+        // Only the archive retains the original choice. The user later continued
+        // the forced-default copy, so its timestamp and contents no longer match the import.
+        let legacyKeys: Set<String> = ["sessionId", "cliSessionId", "cwd", "title", "lastActivityAt",
+                                       "forkedFromSessionId", "forkedAtMessageUuid"]
+        var used = try readJSON(card).filter { legacyKeys.contains($0.key) }
+        used["permissionMode"] = "default"
+        used["remoteControlAutoEligible"] = false
+        try atomicJSON(used, card)
+        _ = try engine.archive()
+        used["lastActivityAt"] = 300
+        used["completedTurns"] = 2
+        used["sessionPermissionUpdates"] = []
+        try atomicJSON(used, card)
+        let before = try Data(contentsOf: card)
+
+        XCTAssertThrowsError(try engine.switchProfile(id: gateway)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("权限"), error.localizedDescription)
+        }
+        XCTAssertEqual(try Data(contentsOf: card), before)
+        XCTAssertFalse(exists(target.appendingPathComponent(card.lastPathComponent)))
+        XCTAssertEqual(try engine.mode(), "1p")
+        XCTAssertFalse(engine.hasPendingOperation)
+    }
 }

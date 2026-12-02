@@ -363,7 +363,8 @@ final class History {
                         existing["scheduledTaskId"] = task
                     }
                     try SessionStateLedger.apply(shared, to: &existing, id: id)
-                    if let permission, try jsonData(CardPermission.settings(existing)) != jsonData(CardPermission.resumed(permission)) {
+                    if let permission, try CardPermission.fingerprint(CardPermission.settings(existing)) != CardPermission.fingerprint(permission) {
+                        // A matching destination may still need to consume its own pending downgrade.
                         CardPermission.apply(permission, to: &existing)
                     }
                     let repaired = try jsonData(oldRelation) != jsonData(SessionStateLedger.relationship(existing, session: id))
